@@ -106,7 +106,7 @@ The vault also uses:
 | NVDA Stock Token | `0xd0601CE157Db5bdC3162BbaC2a2C8aF5320D9EEC` |
 | WETH | `0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73` |
 | Uniswap v3 NVDA/USDG 0.05% | `0xd4EB21209C4D6093f80B5b84f5C45cc093EA14a3` |
-| Uniswap v3 WETH/USDG 0.05% | `0x69BfaF19C9f377BB306a89aEd9F6B07e2c1a8d9a` |
+| Uniswap v3 WETH/USDG 0.01% | `0x52e65B17fB6E5BA00Ed806f37Afcd2DaA50271Ca` |
 
 The Morpho market (`marketId`) is chosen per vault at deploy. The console
 picks the qualifying market with the lowest USDG borrow rate.
