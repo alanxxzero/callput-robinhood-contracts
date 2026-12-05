@@ -1,0 +1,17 @@
+[profile.default]
+src = "src"
+test = "test"
+libs = ["lib"]
+solc_version = "0.8.28"
+# Robinhood Chain is an Arbitrum Orbit L2 on ArbOS 61 (ArbSys.arbOSVersion() = 116 = 55 + 61, read 2026-12-02),
+# which runs Cancun opcodes (TSTORE/TLOAD, MCOPY). Morpho Vault V2 (steakUSDG) uses transient storage, so fork
+# tests need the Cancun EVM to execute it.
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 500
+
+[rpc_endpoints]
+robinhood = "${RH_RPC_URL}"
+
+[fmt]
+line_length = 120
