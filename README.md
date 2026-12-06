@@ -470,8 +470,8 @@ Prerequisites: Git, Node.js and npm. Pin the published contract snapshot before
 installing dependencies; this README update does not change its Solidity or build files.
 
 ```sh
-git clone https://github.com/alanxxzero/callput-robinhood-contracts.git
-cd callput-robinhood-contracts
+git clone https://github.com/alanxxzero/callput-robinhoodchain-contracts.git
+cd callput-robinhoodchain-contracts
 git checkout 8655e3eb1b3f1fcb261a0b6c14c3633601970eab
 npm ci
 npm run compile
