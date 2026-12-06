@@ -1,5 +1,7 @@
 # Stock Token Yield Booster
 
+> **Demo.** This vault and console are a demonstration. The contracts are not audited. Use only small amounts you can afford to lose.
+
 A per-user vault on Robinhood Chain that sells CallPut call spreads against
 stock collateral. The vault puts a Robinhood Stock Token (NVDA) or WETH into
 Morpho Blue as collateral and borrows the USDG that a Sell Call Spread needs.
