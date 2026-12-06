@@ -1,0 +1,25 @@
+{
+  "name": "@callput/stock-token-yield-booster",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Stock Token Yield Booster wallet console: CallPut call spreads on Morpho collateral, Robinhood Chain mainnet.",
+  "scripts": {
+    "build": "node build.mjs",
+    "test:fork": "node test/e2e-fork.mjs",
+    "test:fork:batch": "BATCH=1 node test/e2e-fork.mjs",
+    "test:recover": "node test/recover-fork.mjs"
+  },
+  "dependencies": {
+    "@remotion/player": "4.0.548",
+    "lightweight-charts": "4.2.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "remotion": "4.0.548",
+    "viem": "2.58.6"
+  },
+  "devDependencies": {
+    "@foundry-rs/anvil": "1.7.1",
+    "esbuild": "0.23.1"
+  }
+}
