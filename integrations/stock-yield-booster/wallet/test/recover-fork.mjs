@@ -50,6 +50,7 @@ try {
     const info = { uuid: 'test-wallet', name: 'Test Wallet', icon: '', rdns: 'test.wallet' };
     window.addEventListener('eip6963:requestProvider', () => window.dispatchEvent(new CustomEvent('eip6963:announceProvider', { detail: Object.freeze({ info, provider }) })));
   }, { owner: OWNER });
+  await ctx.addInitScript(() => { try { localStorage.setItem('siv:guideSeen', 'true'); } catch {} }); // skip the first-visit guide note
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));

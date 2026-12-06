@@ -6,7 +6,7 @@ import {
   BaseError, ContractFunctionRevertedError, UserRejectedRequestError, encodeFunctionData,
 } from 'viem';
 import { createPriceChart, dailyCandles } from './chart.js';
-import { openGuide, closeGuide, LOGOS } from './guide.js';
+import { openGuide, closeGuide, guideWantsLive, LOGOS } from './guide.js';
 import ethGlyph from '../assets/logos/eth-glyph.png';
 import nvVertRaw from '../assets/logos/nvidia-vert-dark.svg';
 import nvHorzRaw from '../assets/logos/nvidia-horz-dark.svg';
@@ -691,6 +691,37 @@ function strategyParams(key, p, spot) {
   return { S0: spot, K1: p.k1, K2: p.k2, W, u, prem: u * q.value, fee: u * feeU, int: (rate * W * 1.1 * days) / 365, q, days };
 }
 const stratReturn = (sp, P) => (P - sp.S0 + sp.prem - sp.fee - sp.int - sp.u * Math.min(Math.max(P - sp.K1, 0), sp.W)) / sp.S0;
+
+// Realized volatility over (up to) the last 30 days from daily closes of the price feed (the last round of each UTC
+// day), annualized over calendar days like the option pricing; null until 10+ days of history are in.
+function realizedRecent(key) {
+  const pts = S.hist[key]?.pts ?? [], from = nowS() - 31 * 86400, close = new Map();
+  for (const [t, p] of pts) if (t >= from) close.set(Math.floor(t / 86400), p);
+  const days = [...close.keys()].sort((x, y) => x - y);
+  if (days.length < 11) return null;
+  let ss = 0;
+  for (let i = 1; i < days.length; i++) { const r = Math.log(close.get(days[i]) / close.get(days[i - 1])); ss += r * r; }
+  const span = days[days.length - 1] - days[0];
+  return { v: Math.sqrt((ss / span) * 365), days: span };
+}
+// The guide's numbers: the order screen's own estimates (the same pairMetrics as the strategy table and the yield
+// boost panel) for the asset, expiration and strategy on screen, scaled to one token of collateral.
+function guideData() {
+  const a = ASSETS[S.asset], ch = S.chains[a.key], p = S.pick[a.key], spot = S.D?.spots?.[a.key] ?? ch?.spot;
+  const ex = ch?.list?.find((x) => x.expiry === p?.expiry);
+  // Wait for the borrow rate (market scan) and the steakUSDG yield too, or a failed try at each, so the guide
+  // doesn't freeze a 0% deposit rate the screen fills in a moment later.
+  const yieldIn = S.earnApy != null || (S.earnAt && Date.now() - S.earnAt > 500_000), ratesIn = !!S.mk[a.key] || !!S.mkErr;
+  if (!p?.k1 || !spot || !ex || !yieldIn || !ratesIn) return null;
+  const n = rowTokens() || 1, rv = realizedRecent(a.key);
+  const strats = dedupePairs(strategyPairs(ex.strikes, spot)).map((pr) => {
+    const m = pairMetrics(a.key, pr, ex.expiry, n, spot);
+    return { name: pr.name, k1: pr.k1, k2: pr.k2, sel: pr.k1 === p.k1 && pr.k2 === p.k2, prem: m.premium / n, fee: m.fee / n, int: m.interest / n, dep: m.earnInt / n,
+      maxLoss: m.maxLoss / n, apr: m.aprNet, pItm: m.pItm, iv: m.q.iv, rate: m.rate, apy: m.apy, days: m.days };
+  });
+  if (!strats.length) return null;
+  return { live: true, at: nowS(), asset: a.key, sym: a.name, stock: !!a.stock, spot, expiry: ex.expiry, expTxt: fmtExpZ(ex.expiry), snap: snapTime(), rv: rv?.v ?? null, rvDays: rv?.days ?? null, strats };
+}
 function dedupePairs(pairs) {
   const seen = new Set();
   return pairs.filter((x) => x.k1 && !seen.has(`${x.k1}/${x.k2}`) && seen.add(`${x.k1}/${x.k2}`));
@@ -1262,7 +1293,9 @@ const ACT = {
   disconnect: () => disconnect(),
   chain: guard(async () => { await ensureChain(); await refresh(); discover(true); loadHist(true); }),
   rescan: () => discover(true),
-  guide: () => openGuide(),
+  guide: () => { nudgeOff(); openGuide(guideData(), S.asset); },
+  nudgeoff: () => nudgeOff(),
+  faqall: () => { const ds = [...document.querySelectorAll('#faq details')], open = ds.some((d) => !d.open); ds.forEach((d) => { d.open = open; }); faqSync(); },
   guideclose: () => closeGuide(),
   pexp: (el) => { const a = el.dataset.a; if (S.pexp.has(a)) S.pexp.delete(a); else S.pexp.add(a); render(); },
   asset: (el) => {
@@ -1338,6 +1371,7 @@ const press = (sel, val) => document.querySelectorAll(sel).forEach((b) => b.setA
 function render() {
   try { renderAll(); } catch (e) { console.error(e); }
   nameTips();
+  if (guideWantsLive()) { const g = guideData(); if (g) openGuide(g, S.asset, true); } // the guide opened on its snapshot; swap in live numbers once
 }
 // Every "?" note is a button for assistive tech, named after the label it explains.
 function nameTips() {
@@ -1367,8 +1401,15 @@ function renderAll() {
   show('banner', D?.trading === false);
   set('banner-b', 'CallPut orders paused');
   const mk = a.stock ? usMarket() : null;
-  show('mktband', !!mk && !mk.open);
-  if (mk && !mk.open) set('mktband-t', `The stock market is closed right now, so APR may be lower.${mk.next ? ` Regular trading opens ${fmtExpZ(Math.floor(mk.next / 1000))}.` : ''}`);
+  const mkShut = !!mk && !mk.open;
+  show('mktband', mkShut); show('mkchip', mkShut);
+  if (mkShut) {
+    const opens = mk.next ? fmtExpZ(Math.floor(mk.next / 1000)) : '';
+    set('mktband-t', opens ? `Opens ${opens}` : '');
+    set('mkchip-t', opens ? `· opens ${opens.replace(/ UTC$/, '')}` : '');
+    const note = `The US stock market is closed right now, so CallPut quotes for stock tokens can be wider and the APR lower.${opens ? ` Regular trading opens ${opens}.` : ''}`;
+    $('mkchip').dataset.tip = note; $('mkchip').setAttribute('aria-label', `US market closed. ${opens ? `Opens ${opens}.` : ''}`);
+  }
   set('banner-t', 'Option orders and early closes for this asset won\'t fill right now. You can still check positions and settle at expiration.');
   $('ack').checked = !!S.ack;
   show('busy', !!S.busy); set('busy-t', S.busy || '');
@@ -1462,31 +1503,25 @@ const BOOST_TIPS = {
 function renderBoost(a, D) {
   const ch = S.chains[a.key], p = S.pick[a.key], spot = D?.spot ?? S.D?.spots?.[a.key] ?? ch?.spot;
   const ex = ch?.list?.find((x) => x.expiry === p?.expiry);
-  const tip = (k) => `<i class="tip" tabindex="0" data-tip="${esc(BOOST_TIPS[k])}">?</i>`;
-  const head = (sub) => `<div class="boost-h"><h2>Your yield boost</h2><small>${sub}</small></div>`;
+  const tip = (k, now = '') => `<i class="tip" tabindex="0" data-tip="${esc(BOOST_TIPS[k] + now)}">?</i>`;
   if (!p?.k1 || !spot || !ex) {
-    html('boost', `${head('')}<div class="empty2">${reader() ? 'Working out the numbers for this strategy…' : 'Connect a wallet to see how much this strategy adds to holding the stock.'}</div>`);
+    html('boost', `<div class="empty2"><b>Your yield boost</b> ${reader() ? 'Working out the numbers for this strategy…' : 'Connect a wallet to see how much this strategy adds to holding the stock.'}</div>`);
     return;
   }
   const colTok = rowTokens(), mt = pairMetrics(a.key, p, p.expiry, colTok, spot), colValue = colTok * spot;
   const ann = (v) => (colValue > 0 ? (v / colValue) * 365 / mt.days : 0);
   const opt = ann(mt.premium), fee = ann(mt.fee), dep = ann(mt.earnInt), borrow = ann(mt.interest), extra = opt - fee + dep - borrow;
   const rate = mt.rate, debtShare = (mt.W * 1.1) / spot;
-  const pr = PRESETS.find((x) => x.key === p.preset);
   const f = (r, sign) => { const v = Math.abs(r * 100); const txt = `${v.toFixed(v >= 100 ? 0 : 2)}%`; return v < 0.005 ? '<b class="zero">0.00%</b>' : `<b class="${sign > 0 ? 'pos' : 'neg'}">${sign > 0 ? '+' : '−'}${txt}</b>`; };
-  html('boost', `${head(`${esc(pr?.name ?? 'Selected strategy')} · ${p.k1.toLocaleString('en-US')} / ${p.k2.toLocaleString('en-US')} · expires ${esc(fmtExpZ(p.expiry))}`)}
-    <div class="boost-top">
-      <div class="bx hold"><span>Holding ${esc(a.sym)} on its own${tip('hold')}</span><b>0.00%</b><em>yield a year</em></div>
-      <div class="boost-plus" aria-hidden="true">+</div>
-      <div class="bx gain"><span>Est. max APR from this strategy${tip('tot')}</span><b>+${(extra * 100).toFixed(1)}%</b><em>if the price ends below the Sell Call and you keep the full premium</em>
-        <p class="risk"><b>${Math.round(mt.pItm * 100)}%</b> chance it ends above ${p.k1.toLocaleString('en-US')} and you give up the gain past it. Max option loss <b>${fmtN(mt.maxLoss)} USDG</b>, ${((mt.maxLoss / colValue) * 100).toFixed(1)}% of the stock value.</p></div>
-    </div>
-    <div class="boost-eq">
-      <div class="beq"><span>Option premium${tip('opt')}</span>${f(opt, 1)}<small>${fmtN(mt.premium)} USDG</small></div>
-      <div class="beq"><span>CallPut fee${tip('fee')}</span>${f(fee, -1)}<small>${fmtN(mt.fee)} USDG</small></div>
-      <div class="beq"><span>Deposit interest${tip('dep')}</span>${f(dep, 1)}<small>${mt.apy > 0 ? `idle USDG in steakUSDG · ${(mt.apy * 100).toFixed(2)}% APY` : 'stock collateral earns 0%'}</small></div>
-      <div class="beq"><span>USDG borrow cost${tip('borrow')}</span>${f(borrow, -1)}<small>${(rate * 100).toFixed(2)}% on ${(debtShare * 100).toFixed(1)}% of value</small></div>
-      <div class="beq tot"><span>Est. max APR</span>${f(extra, extra >= 0 ? 1 : -1)}<small>for ${fmtN(colTok, 6)} ${esc(a.sym)} · estimate</small></div>
+  // One compact strip so the price chart below fits on the first screen; the USDG amounts behind each rate are in its "?" note.
+  html('boost', `<div class="bst">
+      <div class="bst-apr"><span>Your yield boost · est. max APR${tip('tot', ` Shown for ${fmtN(colTok, 6)} ${a.sym}, if the price ends below the Sell Call and you keep the full premium.`)}</span><b>${extra < 0 ? '−' : '+'}${Math.abs(extra * 100).toFixed(1)}%</b><em>Holding ${esc(a.sym)} alone: 0.00% a year${tip('hold')}</em></div>
+      <dl class="bst-eq">
+        <div><dt>Option premium${tip('opt', ` Now ${fmtN(mt.premium)} USDG.`)}</dt><dd>${f(opt, 1)}</dd></div>
+        <div><dt>CallPut fee${tip('fee', ` Now ${fmtN(mt.fee)} USDG.`)}</dt><dd>${f(fee, -1)}</dd></div>
+        <div><dt>Deposit interest${tip('dep', mt.apy > 0 ? ` Now ${(mt.apy * 100).toFixed(2)}% APY in steakUSDG.` : ' This vault doesn\'t park idle USDG, so this order earns 0% here.')}</dt><dd>${f(dep, 1)}</dd></div>
+        <div><dt>USDG borrow cost${tip('borrow', ` Now ${(rate * 100).toFixed(2)}% APR on a loan worth ${(debtShare * 100).toFixed(1)}% of the collateral.`)}</dt><dd>${f(borrow, -1)}</dd></div>
+      </dl>
     </div>`);
 }
 
@@ -1593,10 +1628,13 @@ function renderTicket(a, D, on, ready) {
       ['Collateral you get back', cols.map(([k, v]) => `${num(v, 18, 6)} ${ASSETS[k].sym}`).join(' · ') || '–'],
     ];
   } else {
+    // Without a wallet (no order plan yet) the three headline rows show the strategy-table estimate for the amount typed.
+    const E = P?.aprNet == null ? estOrder(a, D) : null;
+    const eTxt = ' · estimate until a wallet is connected';
     rows = [
-      ['big', 'Est. max APR', P?.aprNet != null ? `${aprTxt(P.aprNet)}<small>${aprTxt(P.aprGross)} from premium alone, before interest and fees</small>` : '–'],
-      ['', 'Max loss', P?.maxLoss != null ? `${fmtN(P.maxLoss)} USDG<small>if it ends above ${p?.k2 ?? ''} · ${P.colValue ? ((P.maxLoss / (Number(P.colValue) / 1e6)) * 100).toFixed(1) : '–'}% of stock value</small>` : '–'],
-      ['', 'Chance above Sell', P?.pItm != null ? `${Math.round(P.pItm * 100)}%<small>you give up the gain above ${p?.k1 ?? ''}</small>` : '–'],
+      ['big', 'Est. max APR', E ? `${aprTxt(E.aprNet)}<small>${aprTxt(E.aprGross)} from premium alone${eTxt}</small>` : P?.aprNet != null ? `${aprTxt(P.aprNet)}<small>${aprTxt(P.aprGross)} from premium alone, before interest and fees</small>` : '–'],
+      ['', 'Max loss', E ? `${fmtN(E.maxLoss)} USDG<small>if it ends above ${p?.k2 ?? ''} · ${((E.maxLoss / E.colValue) * 100).toFixed(1)}% of stock value</small>` : P?.maxLoss != null ? `${fmtN(P.maxLoss)} USDG<small>if it ends above ${p?.k2 ?? ''} · ${P.colValue ? ((P.maxLoss / (Number(P.colValue) / 1e6)) * 100).toFixed(1) : '–'}% of stock value</small>` : '–'],
+      ['', 'Chance above Sell', E ? `${Math.round(E.pItm * 100)}%<small>you give up the gain above ${p?.k1 ?? ''}</small>` : P?.pItm != null ? `${Math.round(P.pItm * 100)}%<small>you give up the gain above ${p?.k1 ?? ''}</small>` : '–'],
       ['more', 'Est. premium', P?.premium != null ? `${fmtN(P.premium)} USDG` : '–'],
       ['more', 'Call spreads sold', P?.units != null ? `${fmtN(P.units, 6)}` : '–'],
       ['more', 'Morpho borrow', P?.borrow != null ? `${num(P.borrow, 6)} USDG<small>includes ${num(P.buffer, 6)} buffer</small>` : '–'],
@@ -1614,6 +1652,7 @@ function renderTicket(a, D, on, ready) {
   show('sum-x', hasMore && !S.review);
   set('sum-x', moreOpen ? 'Hide order details' : 'Show order details');
   $('sum-x').setAttribute('aria-expanded', String(!!moreOpen));
+  renderFlow(a, D, P, mode);
   // review / steps
   show('t-review', S.review);
   const steps = S.run ? S.run.steps : S.review ? (mode === 'exit' ? exitSteps(S.exitTargets ?? []) : P?.N != null && P?.units != null ? stepList(P) : []) : [];
@@ -1649,6 +1688,72 @@ function renderTicket(a, D, on, ready) {
   set('start-why', why);
   renderMbar(a, P, on, label, mode, finished);
   $('start-why').className = okNow || running() || !on ? 'hint' : 'hint bad';
+}
+
+// Where your assets go: the order as four steps with this order's numbers. With a wallet the numbers come from the
+// order plan (same as the summary above); without one they're estimated for the amount typed, like Your yield boost.
+// Hidden while reviewing, where the full step list with every approval takes over.
+const usdTxt = (v) => (v == null || !Number.isFinite(v) ? '–'
+  : `$${Math.abs(v) >= 1 || v === 0 ? Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.abs(v).toLocaleString('en-US', { maximumSignificantDigits: 3 })}`);
+const sgnUsd = (v) => (v == null || !Number.isFinite(v) ? '–' : `${v < 0 ? '−' : '+'}${usdTxt(v)}`);
+// Order estimate without a wallet: the same math as the strategy table, sized by the amount typed.
+function estOrder(a, D) {
+  const p = S.pick[a.key], spot = D?.spot ?? S.D?.spots?.[a.key] ?? S.chains[a.key]?.spot;
+  if (!p?.k1 || !spot) return null;
+  const tok = rowTokens();
+  if (!(tok > 0)) return null;
+  const m = pairMetrics(a.key, p, p.expiry, tok, spot);
+  return m.aprNet == null ? null : { aprNet: m.aprNet, aprGross: m.aprGross, maxLoss: m.maxLoss, pItm: m.pItm, colValue: tok * spot };
+}
+
+function renderFlow(a, D, P, mode) {
+  const on = mode !== 'exit' && !S.review;
+  show('flow', on);
+  if (!on) return;
+  const p = S.pick[a.key], spot = D?.spot ?? S.D?.spots?.[a.key] ?? S.chains[a.key]?.spot;
+  let tok = null, borrow = null, prem = null, net = null, ltv = null, rate = null;
+  const sized = P?.premium != null;
+  if (sized) {
+    tok = Number(P.N) / 1e18; borrow = Number(P.borrow) / 1e6; prem = P.premium;
+    net = P.premium - P.feeEst - P.interest + P.earnInt; ltv = P.ltv; rate = P.rate;
+  } else if (p?.k1 && spot) {
+    tok = rowTokens();
+    const m = pairMetrics(a.key, p, p.expiry, tok, spot);
+    borrow = tok * m.W * 1.1; prem = m.premium; net = m.premium - m.fee - m.interest + m.earnInt;
+    ltv = tok * spot > 0 ? borrow / (tok * spot) : null; rate = m.rate;
+  }
+  const buy = sized && P.buy > 0n, have = sized && P.col > 0n && P.use === 0n && P.buy === 0n, first = !sized || P.newVault;
+  const wrap = buy && a.key === 'ETH' && S.src === 'eth'; // ETH paid for WETH is wrapped, not swapped
+  const amt = tok != null ? `${fmtN(tok, 6)} ${a.sym}` : '–';
+  const keep = ` You keep its price moves.${first ? ' Your first order also deploys the vault.' : ''}`;
+  const pay = buy ? (S.src === 'eth' ? `${num(P.buyEth, 18, 6)} ETH` : `${num(P.buyUsdg, 6)} USDG`) : '';
+  const k = p?.k1 ? `${p.k1.toLocaleString('en-US')} / ${p.k2.toLocaleString('en-US')}` : '';
+  const steps = [
+    {
+      t: have ? 'Collateral' : wrap ? 'Wrap & deposit' : buy ? 'Buy & deposit' : `Deposit ${a.stock ? 'stock' : a.name}`, v: amt,
+      s: have ? 'in your vault' : wrap ? 'ETH → WETH' : buy ? 'via Uniswap' : 'into Morpho',
+      tip: have ? `Already in your vault, held in Morpho Blue as collateral.${keep}`
+        : wrap ? `Wraps ${pay} into WETH${P.use > 0n ? ` and adds ${num(P.use, 18, 6)} WETH from your wallet` : ''}. Your own vault holds it in Morpho Blue as collateral.${keep}`
+        : buy ? `Buys about ${num(P.buy, 18, 6)} ${a.sym} on Uniswap v3 with ${pay}${P.use > 0n ? ` and adds ${num(P.use, 18, 6)} from your wallet` : ''}. Your own vault holds it in Morpho Blue as collateral.${keep}`
+        : sized ? `Moves ${amt} from your wallet into your own vault, which holds it in Morpho Blue as collateral.${keep}`
+        : `Moves ${a.sym} from your wallet into your own vault, which holds it in Morpho Blue as collateral. If your wallet holds less, the rest is ${a.key === 'ETH' ? 'wrapped from ETH or bought on Uniswap' : 'bought on Uniswap'} first.${keep}`,
+    },
+    {
+      t: 'Borrow USDG', v: usdTxt(borrow), s: ltv != null ? `${(ltv * 100).toFixed(1)}% LTV` : '',
+      tip: sized && P.borrow === 0n ? 'Your vault already holds enough USDG, so nothing new is borrowed.'
+        : `${a.name} backs a USDG loan from Morpho Blue. CallPut needs the spread's width times the size as collateral, and the vault borrows that plus a 10% buffer${ltv != null ? `: about ${(ltv * 100).toFixed(1)}% of the collateral value` : ''}${rate != null ? ` at ${(rate * 100).toFixed(2)}% APR` : ''}. The vault never goes above 40% LTV.`,
+    },
+    {
+      t: 'Sell call spread', v: sgnUsd(prem), up: prem != null, s: k,
+      tip: p?.k1 ? `Sells the ${k} call spread on CallPut, expiring ${fmtExpZ(p.expiry)}. CallPut's keeper fills the order and pays the premium into your vault. This is an estimate from CallPut's volatility snapshot. The fill sets the real amount.`
+        : 'Sells the call spread you picked on CallPut. The premium goes into your vault.',
+    },
+    {
+      t: 'Settle & repay', v: sgnUsd(net), up: net != null && net >= 0, dn: net != null && net < 0, s: 'max at expiry',
+      tip: `At expiry CallPut settles the spread. If ${a.name} ends below ${p?.k1 ?? 'the Sell Call'}, you keep the premium minus the CallPut fee and Morpho interest, plus interest on parked USDG${net != null ? `: about ${usdTxt(net)}` : ''}. Above it, part of that goes to the option buyer. When you close, the vault repays the loan and sends your ${a.sym} and USDG back to your wallet.`,
+    },
+  ];
+  html('flow-steps', steps.map((x, i) => `<li tabindex="0" data-tip="${esc(x.tip)}"><span class="t"><span class="n" aria-hidden="true">${i + 1}</span>${esc(x.t)}</span><span class="v${x.up ? ' up' : x.dn ? ' dn' : ''}">${esc(x.v)}</span><span class="s">${esc(x.s)}</span></li>`).join(''));
 }
 
 function renderPositions(ready) {
@@ -1908,7 +2013,9 @@ function renderConn() {
     t = `<p class="nowallet">Connect a wallet to get started.</p>${btn('wide')}`;
   } else if (S.scanned) {
     nav = '';
-    t = '<p class="nowallet"><b>No browser wallet found.</b> You need a wallet extension like MetaMask or Rabby. If this page blocks your wallet, open the local file with <code>python3 -m http.server</code> instead.</p>';
+    t = location.protocol === 'file:'
+      ? '<p class="nowallet"><b>No wallet found.</b> Wallet extensions don\'t load on local files. Serve this folder with <code>python3 -m http.server</code> and open it from there.</p>'
+      : '<p class="nowallet"><b>No wallet found.</b> Install MetaMask or Rabby.</p>';
   } else { nav = ''; t = '<p class="nowallet">Looking for wallets…</p>'; }
   html('conn', nav);
   html('tconn', t);
@@ -1929,6 +2036,14 @@ document.addEventListener('click', (e) => {
   ACT[b.dataset.act]?.(b);
 });
 document.addEventListener('submit', (e) => e.preventDefault());
+// FAQ: the Expand all button reflects whether every answer is open.
+function faqSync() {
+  const b = document.querySelector('[data-act="faqall"]'), ds = [...document.querySelectorAll('#faq details')];
+  if (!b || !ds.length) return;
+  const all = ds.every((d) => d.open);
+  b.textContent = all ? 'Collapse all' : 'Expand all'; b.setAttribute('aria-expanded', String(all));
+}
+document.getElementById('faq')?.addEventListener('toggle', faqSync, true);
 $('in-n').addEventListener('input', () => { S.nTouched = true; S.run = null; render(); });
 $('ack').addEventListener('change', (e) => { S.ack = e.target.checked; ls.set('siv:ack', S.ack); render(); });
 
@@ -1936,7 +2051,7 @@ $('ack').addEventListener('change', (e) => { S.ack = e.target.checked; ls.set('s
 const tipbox = $('tipbox');
 function showTip(el) {
   tipbox.textContent = el.dataset.tip;
-  if (el.classList.contains('tip')) el.setAttribute('aria-describedby', 'tipbox');
+  if (el.classList.contains('tip') || el.hasAttribute('tabindex')) el.setAttribute('aria-describedby', 'tipbox');
   tipbox.classList.add('on');
   const r = el.getBoundingClientRect(), b = tipbox.getBoundingClientRect();
   const x = Math.max(12, Math.min(r.left + r.width / 2 - b.width / 2, window.innerWidth - b.width - 12));
@@ -1972,5 +2087,30 @@ S.ro.getChainId().then((id) => {
   if (S.roOk && !S.pub) refresh().then(() => { discover(); loadHist(); });
 }).catch(() => { S.roOk = false; render(); });
 
+// First visit: a note under the Guide button invites a read until the guide is opened or the note is dismissed.
+function placeNudge() {
+  const n = $('gnudge'), b = document.querySelector('.guidebtn');
+  if (!n || n.hidden || !b) return;
+  const r = b.getBoundingClientRect(), w = n.offsetWidth, vw = document.documentElement.clientWidth, cx = r.left + r.width / 2;
+  const left = Math.round(Math.min(Math.max(16, cx - w + 48), vw - 16 - w));
+  n.style.left = `${left}px`;
+  n.style.top = `${Math.round(r.bottom + 12)}px`;
+  n.style.setProperty('--ax', `${Math.round(Math.min(w - 24, Math.max(12, cx - left - 6)))}px`);
+}
+function nudgeOff() {
+  ls.set('siv:guideSeen', true);
+  $('gnudge').hidden = true;
+  document.querySelector('.guidebtn').classList.remove('nudge');
+}
+if (!ls.get('siv:guideSeen') && location.hash !== '#guide') {
+  $('gnudge').hidden = false;
+  document.querySelector('.guidebtn').classList.add('nudge');
+  placeNudge();
+  new ResizeObserver(placeNudge).observe(document.querySelector('header.top')); // header content shifts as the wallet button renders
+  addEventListener('resize', placeNudge);
+  addEventListener('scroll', placeNudge, { passive: true });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('gnudge').hidden) nudgeOff(); });
+}
+
 // Deep link: #guide opens the guide on load.
-if (location.hash === "#guide") setTimeout(() => openGuide(), 0);
+if (location.hash === "#guide") setTimeout(() => { nudgeOff(); openGuide(guideData(), S.asset); }, 0);

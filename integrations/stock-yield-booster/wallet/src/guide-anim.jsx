@@ -1,6 +1,6 @@
 // Guide animations, built with Remotion and played in the page with @remotion/player.
 // Two compositions: the five steps an order runs through (Flow) and a year of weekly premiums (Year).
-// Every number shown is the guide's fixed example, never live data.
+// The numbers come from the guide's example (the order screen's estimates), passed in as props.
 import React, { useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Player } from '@remotion/player';
@@ -37,13 +37,18 @@ const NODE = {
   c: { t: 'CallPut', s: 'Takes the order', logo: 'callput' },
 };
 const EDGE_ENDS = { wu: ['w', 'u'], uv: ['u', 'v'], vm: ['v', 'm'], mv: ['m', 'v'], vc: ['v', 'c'], cv: ['c', 'v'], vu: ['v', 'u'] };
-const STEPS = [
-  { t: 'Buy', d: 'Swap ETH for one stock token on Uniswap', legs: [['wu', 'ETH', C.ink], ['uv', '1 share', C.green]] },
-  { t: 'Post collateral', d: 'Deposit it on Morpho and borrow 11 USDG', legs: [['vm', '1 share', C.green], ['mv', '11 USDG', C.blue]] },
-  { t: 'Sell the option', d: 'Sell a one-month $105 / $115 call spread on CallPut for $2.80', legs: [['vc', 'USDG collateral', C.blue], ['cv', '+$2.80', C.amber]] },
-  { t: 'Settle', d: 'Settle at the final price and repay the USDG', legs: [['cv', 'Settle', C.ink], ['vm', 'Repay', C.blue]] },
-  { t: 'Start again', d: 'Profit buys more stock for the next round', legs: [['vu', 'Profit', C.amber], ['uv', '+Stock', C.green]] },
-];
+// x: the guide's example, already formatted ({ sym, stock, borrow, k1, k2, term, prem }).
+const steps = (x) => {
+  const one = `1 ${x.sym}`;
+  return [
+    { t: 'Buy', d: x.stock ? `Swap ETH for ${one} on Uniswap` : `Swap for ${one} on Uniswap, or wrap ETH`, legs: [['wu', 'ETH', C.ink], ['uv', one, C.green]] },
+    { t: 'Post collateral', d: `Deposit it on Morpho and borrow ${x.borrow} USDG`, legs: [['vm', one, C.green], ['mv', `${x.borrow} USDG`, C.blue]] },
+    { t: 'Sell the option', d: `Sell a ${x.term} ${x.k1} / ${x.k2} call spread on CallPut for ${x.prem}`, legs: [['vc', 'USDG collateral', C.blue], ['cv', `+${x.prem}`, C.amber]] },
+    { t: 'Settle', d: 'Settle at the final price and repay the USDG', legs: [['cv', 'Settle', C.ink], ['vm', 'Repay', C.blue]] },
+    { t: 'Start again', d: `Profit buys more ${x.sym} for the next round`, legs: [['vu', 'Profit', C.amber], ['uv', `+${x.sym}`, C.green]] },
+  ];
+};
+const NSTEPS = 5;
 
 const ICON = {
   wallet: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={C.ink} strokeWidth="1.8" strokeLinejoin="round"><path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a1 1 0 0 1-1-1V7Z" /><path d="M4 7l11-3v3" /><circle cx="16" cy="13.5" r="1.3" fill={C.ink} stroke="none" /></svg>,
@@ -64,8 +69,8 @@ function Node({ id, x, y, on, logos }) {
   );
 }
 
-export function Flow({ logos, tall }) {
-  const L = LAYOUT[tall ? 'tall' : 'wide'], P = (id) => L.N[id];
+export function Flow({ logos, tall, x }) {
+  const L = LAYOUT[tall ? 'tall' : 'wide'], P = (id) => L.N[id], STEPS = steps(x);
   const f = useCurrentFrame(), si = Math.min(STEPS.length - 1, Math.floor(f / STEP)), lf = f - si * STEP, st = STEPS[si];
   const active = new Set(st.legs.flatMap(([e]) => EDGE_ENDS[e]));
   const capIn = fade(lf, 0, 10), capOut = 1 - fade(lf, STEP - 8, STEP);
@@ -74,7 +79,7 @@ export function Flow({ logos, tall }) {
       <div style={{ position: 'absolute', left: 28, top: 22, display: 'flex', alignItems: 'center', gap: 10, color: C.mute, fontSize: 18 }}>
         <Img src={logos.robinhood} style={{ width: 24, height: 24, background: '#111', borderRadius: 4, padding: 2 }} />Everything runs on Robinhood Chain
       </div>
-      {!tall && <div style={{ position: 'absolute', right: 28, top: 22, color: C.amber, fontSize: 15, border: `1px solid ${C.amber}66`, borderRadius: 4, padding: '2px 8px' }}>Example</div>}
+      {!tall && <div style={{ position: 'absolute', right: 28, top: 22, color: C.amber, fontSize: 15, border: `1px solid ${C.amber}66`, borderRadius: 4, padding: '2px 8px' }}>Estimate</div>}
       <svg width={L.W} height={L.H} style={{ position: 'absolute', inset: 0 }}>
         {Object.entries(EDGE_ENDS).map(([k, [a, b]]) => {
           const on = st.legs.some(([e]) => e === k), A = P(a), B = P(b), c = L.E[k];
@@ -118,7 +123,7 @@ export function Year({ weekly, weeks, W = 960, H = 420, unit = 'w' }) {
         <text x={X(shown) + 10} y={Y(0) - 8} fill={C.mute} fontSize={fs(14)}>Stock only 0%</text>
       </svg>
       <div style={{ position: 'absolute', left: L, top: 12, color: C.ink, fontSize: fs(17), fontWeight: 600 }}>Option income, running total <span style={{ color: C.amber }}>+{(weekly * 100).toFixed(unit === 'w' ? 3 : 2)}% {unit === 'w' ? 'a week' : 'a month'}</span></div>
-      {k === 1 && <div style={{ position: 'absolute', right: 28, top: 12, color: C.amber, fontSize: 15, border: `1px solid ${C.amber}66`, borderRadius: 4, padding: '2px 8px' }}>Example</div>}
+      {k === 1 && <div style={{ position: 'absolute', right: 28, top: 12, color: C.amber, fontSize: 15, border: `1px solid ${C.amber}66`, borderRadius: 4, padding: '2px 8px' }}>Estimate</div>}
     </AbsoluteFill>
   );
 }
@@ -145,9 +150,9 @@ function mount(el, opts) {
 }
 // Phones get the tall layouts so text stays readable once the player scales the composition down.
 const narrow = () => window.innerWidth < 700;
-export const mountFlow = (el, logos, onStep) => {
+export const mountFlow = (el, logos, onStep, x) => {
   const tall = narrow(el), L = LAYOUT[tall ? 'tall' : 'wide'];
-  return mount(el, { comp: Flow, props: { logos, tall }, dur: STEP * STEPS.length, w: L.W, h: L.H, onFrame: (fr) => onStep?.(Math.min(STEPS.length - 1, Math.floor(fr / STEP))) });
+  return mount(el, { comp: Flow, props: { logos, tall, x }, dur: STEP * NSTEPS, w: L.W, h: L.H, onFrame: (fr) => onStep?.(Math.min(NSTEPS - 1, Math.floor(fr / STEP))) });
 };
 export const mountYear = (el, per, periods = 52) => { // ~5 s hold on the final frame before it loops
   const [w, h] = narrow(el) ? [600, 460] : [960, 420];

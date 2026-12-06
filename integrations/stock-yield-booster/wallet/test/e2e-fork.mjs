@@ -198,6 +198,11 @@ try {
   let noise = 0;
   page.on('console', (m) => { if (m.type() !== 'error') return; if (rpcNoise.test(m.text())) noise++; else errors.push(m.text()); });
   await page.goto(PAGE);
+  // First visit: the guide note points at the Guide button; dismiss it so it doesn't cover the order panel.
+  await page.waitForSelector('#gnudge:not([hidden])', { timeout: 10_000 });
+  await page.locator('[data-act=nudgeoff]').click();
+  await page.waitForFunction(() => document.getElementById('gnudge').hidden && !document.querySelector('.guidebtn.nudge'));
+  log('guide note: shown on first visit, dismissed');
   const text = (sel) => page.locator(sel).first().textContent();
   const errText = () => page.evaluate(() => (document.getElementById('err').hidden ? '' : document.getElementById('err-t').textContent));
   const planText = async () => (await page.locator('#plan li').allTextContents()).map((s) => s.replace(/\s+/g, ' ')).join(' | ');
@@ -209,6 +214,7 @@ try {
     await page.waitForFunction(() => !document.getElementById('do-start').disabled, null, { timeout: 120_000 });
     const lbl = (await text('#do-start')).trim();
     if (lbl === 'Review order') await page.locator('#do-start').click();
+    if (await page.locator('#flow').isVisible()) throw new Error(`${label}: the asset flow is still shown during review`);
     if (!(await page.locator('#ack').isChecked())) await page.locator('#ack').check();
     await page.waitForFunction(() => !document.getElementById('do-start').disabled, null, { timeout: 120_000 });
     log(`${label} · steps:`, await planText(), '| approvals:', (await text('#start-why')).trim());
@@ -242,8 +248,14 @@ try {
   log('NVDA ticket:', (await page.locator('#o-sum').textContent()).replace(/\s+/g, ' '));
   const boost = (await page.locator('#boost').innerText()).replace(/\s+/g, ' ');
   log('yield boost:', boost.slice(0, 260));
-  if (!/Est\. max APR from this strategy\s*[+−]?\d/.test(boost.replace(/\?/g, ''))) throw new Error('yield boost card did not show the strategy APR');
-  if (!/chance it ends above/.test(boost)) throw new Error('yield boost card did not show the risk next to the APR');
+  if (!/Your yield boost · est\. max APR\s*[+−]?\d/.test(boost.replace(/\?/g, ''))) throw new Error('yield boost card did not show the strategy APR');
+  // The risk numbers sit in the order summary (and the strategy table), not in the boost strip.
+  const osum = ((await page.locator('#o-sum').innerText()) ?? '').replace(/\s+/g, ' ');
+  if (!/Max loss \d[\d.,]* USDG/.test(osum) || !/Chance above Sell \d+%/.test(osum)) throw new Error(`order summary did not show max loss and chance above Sell: ${osum.slice(0, 160)}`);
+  // Where your assets go: four steps with this order's numbers in the order panel (hidden once the review list opens).
+  const flow = (await page.locator('#flow').innerText()).replace(/\s+/g, ' ');
+  log('asset flow:', flow.slice(0, 220));
+  if ((await page.locator('#flow-steps li').count()) !== 4 || !/Borrow USDG \$\d/.test(flow) || !/Sell call spread \+\$\d/.test(flow) || !/Settle & repay [+−]\$\d/.test(flow)) throw new Error('asset flow did not show four steps with numbers');
   await runTicket('NVDA order');
   await waitRows(1);
   // Right after Done the ticket is a new position again, not the vault that now holds an open option.
@@ -335,6 +347,12 @@ try {
   // Guide opens over the console (Remotion players mount) and closes with Esc.
   await page.locator('[data-act=guide]').first().click();
   await page.waitForFunction(() => document.querySelectorAll('#gd-flow div').length > 5 && document.querySelectorAll('#gd-scroll .pn img').length > 5, null, { timeout: 20_000 });
+  // Its numbers are the order screen's: live data, and the same APR as the yield boost panel.
+  await page.waitForFunction(() => document.getElementById('guide').dataset.src === 'live', null, { timeout: 30_000 });
+  const gApr = await page.evaluate(() => ({ guide: document.querySelector('#g0 .exbox-n b.up')?.textContent ?? '', screen: document.querySelector('#boost .bst-apr b')?.textContent ?? '' }));
+  const n = (t) => Number(t.replace(/[^0-9.\-]/g, ''));
+  if (!(Math.abs(n(gApr.guide) - n(gApr.screen)) <= 0.2)) throw new Error(`guide APR ${gApr.guide} does not match the order screen's ${gApr.screen}`);
+  log('guide numbers: live,', gApr.guide, '| order screen', gApr.screen);
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.getElementById('guide').hidden, null, { timeout: 5_000 });
   log('guide: opened with players and logos, closed');
@@ -360,7 +378,7 @@ try {
   if (pg) {
     await pg.screenshot({ path: join(SHOTS, 'fail.png'), fullPage: true }).catch(() => {});
     console.log('FAIL', e.message?.slice(0, 300), '| err:', await pg.locator('#err-t').textContent().catch(() => '?'), '| why:', await pg.locator('#start-why').textContent().catch(() => '?'));
-  }
+  } else console.log('FAIL before the page opened:', (e.shortMessage ?? e.message)?.slice(0, 400), e.details ? `| ${String(e.details).slice(0, 200)}` : '');
   process.exitCode = 1;
 } finally {
   keeperOn = false;

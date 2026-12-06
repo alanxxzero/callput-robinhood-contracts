@@ -22,7 +22,8 @@ wallet console.
 | [`contracts/`](contracts) | `StockIncomeVault`, `CycleMath`, interfaces, unit and mainnet-fork tests (Foundry) |
 | [`wallet/`](wallet) | Single-page wallet console that deploys and runs vaults from a browser wallet. No backend |
 
-Public console: <https://callput-yield-booster-arbitrum.vercel.app>
+Public console: <https://structured-robin.callput.app> (also served at
+<https://callput-yield-booster-arbitrum.vercel.app>)
 
 ## How it works
 
@@ -173,7 +174,11 @@ The console:
 - auto-picks strike pairs from listed CallPut strikes (Conservative, Balanced,
   High yield);
 - shows Est. max APR next to max loss and the chance of finishing above the
-  Sell Call;
+  Sell Call, as estimates even before a wallet connects;
+- shows, before signing, where the assets go in four steps (deposit to Morpho,
+  borrow USDG, sell the spread on CallPut, settle and repay at expiry);
+- flags a closed US stock market in the header, since CallPut quotes for stock
+  tokens can be wider then;
 - tracks positions, rolls, settles, closes early and exits.
 
 With an EIP-5792 wallet that supports atomic batches (for example an EIP-7702
@@ -184,7 +189,7 @@ End-to-end tests drive the built page with Playwright against an Anvil fork,
 with a simulated CallPut keeper:
 
 ```sh
-npm run test:fork          # orders, new vault, roll, settle, exits, guide, 390px layout
+npm run test:fork          # orders, asset flow, new vault, roll, settle, exits, guide, 390px layout
 npm run test:fork:batch    # same flow with one-approval batching
 npm run test:recover       # load existing mainnet vaults
 ```
